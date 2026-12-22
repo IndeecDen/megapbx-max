@@ -48,6 +48,17 @@ class EventPending(RuntimeError):
     """A MegaPBX correlation event arrived before its notification record."""
 
 
+MIN_CALLBACK_SEC = 5
+
+
+def _callback_duration_sec(payload: Mapping[str, Any]) -> int:
+    """Talking time of a MegaPBX history event in seconds, 0 when unusable."""
+    try:
+        return max(0, int(as_text(payload.get("duration")) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 class CallbackOutcomeUnknown(RuntimeError):
     """MAX may have accepted a callback answer, but the outcome is not known."""
 
@@ -140,10 +151,19 @@ class MegapbxService:
             cmd == "history"
             and status == "success"
             and as_text(payload.get("type")).casefold() == "out"
-            and as_text(payload.get("missedStatus")) == "2"
         ):
-            if not await self.auto_close_by_callback(payload):
-                raise EventPending("MegaPBX callback is waiting for its notification record")
+            flagged = as_text(payload.get("missedStatus")) == "2"
+            # MegaPBX marks a callback with missedStatus="2" only for part of
+            # the operators and lines. When a specialist calls a client back
+            # from their own number, MegaPBX sends a plain outgoing history
+            # event, so the open card is matched by phone alone. A short
+            # outgoing call (wrong number, instant hang-up) must not close it.
+            talked_back = _callback_duration_sec(payload) >= MIN_CALLBACK_SEC
+            if (flagged or talked_back) and not await self.auto_close_by_callback(payload):
+                if flagged:
+                    raise EventPending(
+                        "MegaPBX callback is waiting for its notification record"
+                    )
 
         if (
             cmd == "history"

@@ -378,6 +378,78 @@ async def test_successful_callback_history_closes_after_outgoing_events(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_plain_outgoing_call_with_talk_time_closes_card(tmp_path: Path) -> None:
+    service, storage, messenger = make_service(tmp_path)
+    record_id = store_record(storage, "missed-plain", mid="mid-plain")
+    phone = storage.get_by_id(record_id).phone  # type: ignore[union-attr]
+
+    await service.handle_megapbx_payload({
+        "cmd": "history",
+        "type": "out",
+        "status": "Success",
+        "duration": 214,
+        "phone": phone,
+        "user": "agent",
+    })
+
+    assert storage.get_by_id(record_id).closed is True  # type: ignore[union-attr]
+    assert [edit["message_id"] for edit in messenger.edits] == ["mid-plain"]
+    assert len(messenger.sent) == 0
+
+
+@pytest.mark.asyncio
+async def test_short_outgoing_call_does_not_close_card(tmp_path: Path) -> None:
+    service, storage, messenger = make_service(tmp_path)
+    record_id = store_record(storage, "missed-short", mid="mid-short")
+    phone = storage.get_by_id(record_id).phone  # type: ignore[union-attr]
+
+    await service.handle_megapbx_payload({
+        "cmd": "history",
+        "type": "out",
+        "status": "Success",
+        "duration": 2,
+        "phone": phone,
+        "user": "agent",
+    })
+
+    assert storage.get_by_id(record_id).closed is False  # type: ignore[union-attr]
+    assert messenger.edits == []
+
+
+@pytest.mark.asyncio
+async def test_plain_outgoing_call_without_record_is_not_retried(tmp_path: Path) -> None:
+    service, _, _ = make_service(tmp_path)
+
+    # No card for this number: nothing to close, and no EventPending retry loop.
+    result = await service.handle_megapbx_payload({
+        "cmd": "history",
+        "type": "out",
+        "status": "Success",
+        "duration": 100,
+        "phone": "+" + "7" * 11,
+        "user": "agent",
+    })
+
+    assert result.duplicate is None
+
+
+@pytest.mark.asyncio
+async def test_unmatched_flagged_callback_still_retries(tmp_path: Path) -> None:
+    service, _, _ = make_service(tmp_path)
+
+    with pytest.raises(EventPending):
+        await service.handle_megapbx_payload({
+            "cmd": "history",
+            "type": "out",
+            "status": "Success",
+            "missedStatus": "2",
+            "duration": 100,
+            "phone": "+" + "7" * 11,
+            "user": "agent",
+        })
+
+
+@pytest.mark.asyncio
 async def test_successful_callback_closes_all_recent_missed_calls_for_phone(tmp_path: Path) -> None:
     service, storage, messenger = make_service(tmp_path)
     record_ids = [
